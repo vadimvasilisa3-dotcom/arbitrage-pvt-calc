@@ -10,7 +10,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="calc-build" content="rapira-live-v6-20261209">
+<meta name="calc-build" content="rapira-live-v7-20261209">
 <title>Калькулятор · RU → USDT → Rapira</title>
 <link rel="manifest" href="manifest.webmanifest?v=crypto-bg-v3">
 <style>
@@ -448,6 +448,7 @@
     rapiraStatusEl.className = "rate-status" + (kind ? (" " + kind) : "");
   }
   var RAPIRA_DIRECT = "https://api.rapira.net/open/market/rates";
+  var RAPIRA_JINA = "https://r.jina.ai/https://api.rapira.net/open/market/rates";
   var RAPIRA_PROXY = "https://api.allorigins.win/get?url=" + encodeURIComponent(RAPIRA_DIRECT);
   var RAPIRA_FRESH_MIN = 20;
   function usdtRubBid(row) {
@@ -598,6 +599,13 @@
         return fetchJson(RAPIRA_DIRECT, 4000).then(function (data) {
           var quote = quoteFromPayload(data);
           quote.source = "api.rapira.net";
+          return quote;
+        });
+      },
+      function () {
+        return fetchJson(RAPIRA_JINA, 8000).then(function (data) {
+          var quote = quoteFromPayload(data);
+          quote.source = "jina";
           return quote;
         });
       },
