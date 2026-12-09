@@ -10,7 +10,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="calc-build" content="rapira-live-v7-20261209">
+<meta name="calc-build" content="rapira-live-v8-20261209">
 <title>Калькулятор · RU → USDT → Rapira</title>
 <link rel="manifest" href="manifest.webmanifest?v=crypto-bg-v3">
 <style>
@@ -450,7 +450,8 @@
   var RAPIRA_DIRECT = "https://api.rapira.net/open/market/rates";
   var RAPIRA_JINA = "https://r.jina.ai/https://api.rapira.net/open/market/rates";
   var RAPIRA_PROXY = "https://api.allorigins.win/get?url=" + encodeURIComponent(RAPIRA_DIRECT);
-  var RAPIRA_FRESH_MIN = 20;
+  var RAPIRA_WARN_MIN = 20;
+  var RAPIRA_MAX_MIN = 480;
   function usdtRubBid(row) {
     if (!row) return NaN;
     var bid = Number(row.bid);
@@ -610,7 +611,7 @@
         });
       },
       function () {
-        return fetchJson(RAPIRA_PROXY, 12000).then(function (data) {
+        return fetchJson(RAPIRA_PROXY, 5000).then(function (data) {
           var quote = quoteFromPayload(data);
           quote.source = "allorigins";
           return quote;
@@ -632,74 +633,80 @@
     if (isNaN(t)) return 9999;
     return (Date.now() - t) / 60000;
   }
+  function ageLabel(age) {
+    if (age <= 3) return "файл";
+    if (age < 90) return "файл ~" + Math.round(age) + " мин назад";
+    return "файл ~" + Math.max(1, Math.round(age / 60)) + " ч назад";
+  }
   function scheduleRapiraRetry(ms) {
     if (rapiraRetryTimer) clearTimeout(rapiraRetryTimer);
     rapiraRetryTimer = setTimeout(function () {
       rapiraRetryTimer = null;
-      if (!rapiraLiveOk) loadRapiraRate();
-    }, ms || 12000);
+      loadRapiraRate();
+    }, ms || 45000);
+  }
+  function readMirrors() {
+    return Promise.allSettled(rapiraMirrorUrls().map(function (url) {
+      return fetchJson(url, 7000).then(function (data) {
+        var payload = unwrapRatePayload(data);
+        var bid = extractRapiraBid(payload);
+        if (!(bid > 0)) throw new Error("mirror empty");
+        if (!payload.updatedAt) throw new Error("mirror without time");
+        var age = ageMinutes(payload.updatedAt);
+        if (!(age >= 0) || age > RAPIRA_MAX_MIN) throw new Error("mirror stale");
+        return { bid: bid, updatedAt: payload.updatedAt, age: age };
+      });
+    })).then(function (results) {
+      var best = null;
+      results.forEach(function (r) {
+        if (r.status !== "fulfilled" || !r.value) return;
+        if (!best || r.value.age < best.age) best = r.value;
+      });
+      return best;
+    });
   }
   function loadRapiraRate() {
     if (rapiraLoadBusy) return Promise.resolve();
     rapiraLoadBusy = true;
     if (rapiraRefreshBtn) rapiraRefreshBtn.disabled = true;
     if (!(Number(outEl && outEl.value) > 0)) setRapiraStatus("Обновляю курс Rapira…", "");
+    var mirrorsP = readMirrors();
     return fetchRapiraLiveBid()
       .then(function (data) {
         rapiraLiveOk = true;
         applyRapiraRate(data, "live сейчас", "ok", Date.now());
+        scheduleRapiraRetry(60000);
       })
       .catch(function () {
         rapiraLiveOk = false;
-        var cache = readCachedRapira();
-        var cacheAge = cache ? ageMinutes(cache.updatedAt || cache.savedAt) : 9999;
-        var mirrors = rapiraMirrorUrls().map(function (url) {
-          return fetchJson(url, 7000).then(function (data) {
-            var payload = unwrapRatePayload(data);
-            var bid = extractRapiraBid(payload);
-            if (!(bid > 0)) throw new Error("mirror empty");
-            if (!payload.updatedAt) throw new Error("mirror without time");
-            var age = ageMinutes(payload.updatedAt);
-            if (!(age >= 0) || age > RAPIRA_FRESH_MIN) throw new Error("mirror stale");
-            return {
-              bid: bid,
-              updatedAt: payload.updatedAt,
-              age: age,
-              source: "mirror"
-            };
-          });
-        });
-        return Promise.allSettled(mirrors).then(function (results) {
-          var best = null;
-          results.forEach(function (r) {
-            if (r.status !== "fulfilled" || !r.value) return;
-            if (!best || r.value.age < best.age) best = r.value;
-          });
-          var cacheFresh = cache && cache.updatedAt && cacheAge <= RAPIRA_FRESH_MIN;
-          if (cacheFresh && (!best || cacheAge <= best.age + 0.5)) {
+        return mirrorsP.then(function (best) {
+          var cache = readCachedRapira();
+          var cacheAge = cache && cache.updatedAt ? ageMinutes(cache.updatedAt) : 9999;
+          var cacheOk = cache && cache.updatedAt && cacheAge <= RAPIRA_MAX_MIN && usdtRubBid(cache) > 0;
+          if (cacheOk && (!best || cacheAge <= best.age + 0.5)) {
             applyRapiraRate(
-              { bid: cache.bid, updatedAt: cache.updatedAt },
-              cacheAge <= 3 ? "кэш" : ("кэш ~" + Math.round(cacheAge) + " мин"),
-              cacheAge > 10 ? "warn" : "ok",
+              { bid: Number(cache.bid), updatedAt: cache.updatedAt },
+              cacheAge <= 3 ? "кэш" : ("кэш ~" + (cacheAge < 90 ? Math.round(cacheAge) + " мин" : Math.max(1, Math.round(cacheAge / 60)) + " ч")),
+              cacheAge > RAPIRA_WARN_MIN ? "warn" : "ok",
               new Date(cache.updatedAt).getTime()
             );
-            scheduleRapiraRetry(15000);
+            scheduleRapiraRetry(45000);
             return;
           }
           if (best) {
             applyRapiraRate(
               { bid: best.bid, updatedAt: best.updatedAt },
-              best.age > 3 ? ("файл ~" + Math.round(best.age) + " мин назад") : "файл",
-              best.age > 10 ? "warn" : "ok",
+              ageLabel(best.age),
+              best.age > RAPIRA_WARN_MIN ? "warn" : "ok",
               new Date(best.updatedAt).getTime()
             );
-            scheduleRapiraRetry(15000);
+            scheduleRapiraRetry(45000);
             return;
           }
           if (!rapiraUserEdited && !rapiraFreshApplied) outEl.value = "";
-          setRapiraStatus("Нет свежего курса Rapira. Ноль и файл старше 20 минут не берём. Введите bid вручную.", "err");
+          setRapiraStatus("Курс Rapira сейчас не пришёл. Ноль не берём. Введите bid вручную.", "err");
           safePaintCalc();
-          scheduleRapiraRetry(15000);
+          scheduleRapiraRetry(45000);
         });
       })
       .then(function () {
@@ -1403,8 +1410,6 @@
   paintCalc();
   if (rapiraRefreshBtn) rapiraRefreshBtn.addEventListener("click", loadRapiraRate);
   loadRapiraRate();
-  /* каждые 30с: прямой API и прокси параллельно, иначе зеркало не старше 20 минут */
-  setInterval(function () { loadRapiraRate(); }, 30000);
   btn.addEventListener("click", function () {
     var light = root.getAttribute("data-theme") === "light";
     if (light) root.removeAttribute("data-theme"); else root.setAttribute("data-theme", "light");
