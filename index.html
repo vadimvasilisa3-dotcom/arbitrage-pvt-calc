@@ -10,7 +10,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="calc-build" content="rapira-fresh-v5-20261117">
+<meta name="calc-build" content="rapira-live-v6-20261209">
 <title>Калькулятор · RU → USDT → Rapira</title>
 <link rel="manifest" href="manifest.webmanifest?v=crypto-bg-v3">
 <style>
@@ -447,29 +447,37 @@
     rapiraStatusEl.textContent = text || "";
     rapiraStatusEl.className = "rate-status" + (kind ? (" " + kind) : "");
   }
+  var RAPIRA_DIRECT = "https://api.rapira.net/open/market/rates";
+  var RAPIRA_PROXY = "https://api.allorigins.win/get?url=" + encodeURIComponent(RAPIRA_DIRECT);
+  var RAPIRA_FRESH_MIN = 20;
+  function usdtRubBid(row) {
+    if (!row) return NaN;
+    var bid = Number(row.bid);
+    if (!(bid > 0)) bid = Number(row.bidPrice);
+    if (!(bid > 0)) bid = Number(row.close);
+    if (!isFinite(bid) || bid < 10 || bid > 500) return NaN;
+    return bid;
+  }
   function extractRapiraBid(data) {
-    if (!data) return NaN;
-    if (Number(data.bid) > 0) return Number(data.bid);
-    if (Number(data.bidPrice) > 0) return Number(data.bidPrice);
-    var list = data.data || data;
-    if (Array.isArray(list)) {
-      var row = null;
-      for (var i = 0; i < list.length; i++) {
-        if (list[i] && (list[i].symbol === "USDT/RUB" || list[i].symbol === "USDT_RUB")) {
-          row = list[i];
-          break;
-        }
-      }
-      if (!row && list[0]) row = list[0];
-      if (row) {
-        if (Number(row.bid) > 0) return Number(row.bid);
-        if (Number(row.bidPrice) > 0) return Number(row.bidPrice);
-        if (Number(row.close) > 0) return Number(row.close);
-      }
+    if (!data || typeof data !== "object") return NaN;
+    var symbol = data.symbol;
+    if (!symbol || symbol === "USDT/RUB" || symbol === "USDT_RUB") {
+      var own = usdtRubBid(data);
+      if (own > 0) return own;
+    }
+    var list = data.data;
+    if (!Array.isArray(list)) return NaN;
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (!row || (row.symbol !== "USDT/RUB" && row.symbol !== "USDT_RUB")) continue;
+      var bid = usdtRubBid(row);
+      if (bid > 0) return bid;
     }
     return NaN;
   }
   var rapiraLiveOk = false;
+  var rapiraFreshApplied = false;
+  var rapiraUserEdited = false;
   var rapiraLoadBusy = false;
   var rapiraAppliedAt = 0;
   var rapiraRetryTimer = null;
@@ -482,10 +490,11 @@
     if (!(bid > 0)) throw new Error("В ответе нет bid USDT/RUB");
     var when = data.updatedAt ? new Date(data.updatedAt) : new Date();
     var stamp = appliedMs || (isNaN(when.getTime()) ? Date.now() : when.getTime());
-    /* Не затираем более свежий курс более старым зеркалом. */
-    if (rapiraAppliedAt && stamp + 5000 < rapiraAppliedAt && statusKind !== "ok") {
+    /* Старый ответ не затирает уже показанный более новый курс. */
+    if (rapiraAppliedAt && stamp + 5000 < rapiraAppliedAt) {
       return bid;
     }
+    rapiraFreshApplied = true;
     outEl.value = String(Math.round(bid * 100) / 100);
     rapiraAppliedAt = Math.max(rapiraAppliedAt, stamp);
     var timeLabel = isNaN(when.getTime()) ? "" : when.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
@@ -507,16 +516,16 @@
     return bid;
   }
   function rapiraMirrorUrls() {
-    /* raw/jsDelivr обновляются с коммитом бота. Pages часто залипает на старом артефакте. */
+    /* Без завершающего / относительный rapira-rate.json улетал на github.io/rapira-rate.json → 404 */
     var path = location.pathname || "/";
     if (/\/index\.html$/i.test(path)) path = path.replace(/\/index\.html$/i, "/");
     else if (!/\/$/.test(path)) path += "/";
     var bust = "t=" + Date.now();
     return [
-      "https://raw.githubusercontent.com/vadimvasilisa3-dotcom/arbitrage-pvt-calc/main/rapira-rate.json?" + bust,
-      "https://cdn.jsdelivr.net/gh/vadimvasilisa3-dotcom/arbitrage-pvt-calc@main/rapira-rate.json?" + bust,
       location.origin + path + "rapira-rate.json?" + bust,
-      "https://vadimvasilisa3-dotcom.github.io/arbitrage-pvt-calc/rapira-rate.json?" + bust
+      "https://cdn.jsdelivr.net/gh/vadimvasilisa3-dotcom/arbitrage-pvt-calc@main/rapira-rate.json?" + bust,
+      "https://vadimvasilisa3-dotcom.github.io/arbitrage-pvt-calc/rapira-rate.json?" + bust,
+      "https://raw.githubusercontent.com/vadimvasilisa3-dotcom/arbitrage-pvt-calc/main/rapira-rate.json?" + bust
     ];
   }
   function fetchText(url, ms) {
@@ -545,6 +554,17 @@
   function fetchJson(url, ms) {
     return fetchText(url, ms).then(extractJsonPayload);
   }
+  function unwrapRatePayload(data) {
+    if (data && typeof data.contents === "string") return extractJsonPayload(data.contents);
+    if (data && data.contents && typeof data.contents === "object") return data.contents;
+    return data;
+  }
+  function quoteFromPayload(data) {
+    var payload = unwrapRatePayload(data);
+    var bid = extractRapiraBid(payload);
+    if (!(bid > 0)) throw new Error("нет bid USDT/RUB");
+    return { bid: bid, updatedAt: new Date().toISOString(), payload: payload };
+  }
   function firstOk(factories) {
     return new Promise(function (resolve, reject) {
       var left = factories.length;
@@ -572,13 +592,23 @@
     });
   }
   function fetchRapiraLiveBid() {
-    var rapiraApi = "https://api.rapira.net/open/market/rates";
-    /* Прокси (jina, allorigins, corsproxy) отвечают 401/403 или висят. Прямой запрос — единственный live. */
-    return fetchJson(rapiraApi, 5000).then(function (data) {
-      var bid = extractRapiraBid(data);
-      if (!(bid > 0)) throw new Error("нет bid");
-      return { bid: bid, updatedAt: new Date().toISOString(), source: rapiraApi };
-    });
+    /* Прямой api.rapira.net с этой сети часто не соединяется. Прокси allorigins отдаёт тот же JSON и разрешает CORS. */
+    return firstOk([
+      function () {
+        return fetchJson(RAPIRA_DIRECT, 4000).then(function (data) {
+          var quote = quoteFromPayload(data);
+          quote.source = "api.rapira.net";
+          return quote;
+        });
+      },
+      function () {
+        return fetchJson(RAPIRA_PROXY, 12000).then(function (data) {
+          var quote = quoteFromPayload(data);
+          quote.source = "allorigins";
+          return quote;
+        });
+      }
+    ]);
   }
   function readCachedRapira() {
     try {
@@ -614,14 +644,19 @@
       .catch(function () {
         rapiraLiveOk = false;
         var cache = readCachedRapira();
+        var cacheAge = cache ? ageMinutes(cache.updatedAt || cache.savedAt) : 9999;
         var mirrors = rapiraMirrorUrls().map(function (url) {
           return fetchJson(url, 7000).then(function (data) {
-            var bid = extractRapiraBid(data);
+            var payload = unwrapRatePayload(data);
+            var bid = extractRapiraBid(payload);
             if (!(bid > 0)) throw new Error("mirror empty");
+            if (!payload.updatedAt) throw new Error("mirror without time");
+            var age = ageMinutes(payload.updatedAt);
+            if (!(age >= 0) || age > RAPIRA_FRESH_MIN) throw new Error("mirror stale");
             return {
               bid: bid,
-              updatedAt: data.updatedAt || null,
-              age: ageMinutes(data.updatedAt || 0),
+              updatedAt: payload.updatedAt,
+              age: age,
               source: "mirror"
             };
           });
@@ -632,28 +667,30 @@
             if (r.status !== "fulfilled" || !r.value) return;
             if (!best || r.value.age < best.age) best = r.value;
           });
-          if (best) {
-            var stale = best.age > 30;
-            applyRapiraRate(
-              { bid: best.bid, updatedAt: best.updatedAt },
-              stale ? ("файл ~" + Math.round(best.age) + " мин назад") : "онлайн",
-              stale ? "warn" : "ok",
-              best.updatedAt ? new Date(best.updatedAt).getTime() : Date.now()
-            );
-            scheduleRapiraRetry(stale ? 15000 : 45000);
-            return;
-          }
-          if (cache && Number(cache.bid) > 0) {
+          var cacheFresh = cache && cache.updatedAt && cacheAge <= RAPIRA_FRESH_MIN;
+          if (cacheFresh && (!best || cacheAge <= best.age + 0.5)) {
             applyRapiraRate(
               { bid: cache.bid, updatedAt: cache.updatedAt },
-              "кэш (сеть недоступна)",
-              "warn",
-              cache.savedAt || Date.now()
+              cacheAge <= 3 ? "кэш" : ("кэш ~" + Math.round(cacheAge) + " мин"),
+              cacheAge > 10 ? "warn" : "ok",
+              new Date(cache.updatedAt).getTime()
             );
-            scheduleRapiraRetry(10000);
+            scheduleRapiraRetry(15000);
             return;
           }
-          setRapiraStatus("Не удалось обновить курс. Введите Rapira bid вручную и нажмите Обновить.", "err");
+          if (best) {
+            applyRapiraRate(
+              { bid: best.bid, updatedAt: best.updatedAt },
+              best.age > 3 ? ("файл ~" + Math.round(best.age) + " мин назад") : "файл",
+              best.age > 10 ? "warn" : "ok",
+              new Date(best.updatedAt).getTime()
+            );
+            scheduleRapiraRetry(15000);
+            return;
+          }
+          if (!rapiraUserEdited && !rapiraFreshApplied) outEl.value = "";
+          setRapiraStatus("Нет свежего курса Rapira. Ноль и файл старше 20 минут не берём. Введите bid вручную.", "err");
+          safePaintCalc();
           scheduleRapiraRetry(15000);
         });
       })
@@ -1344,6 +1381,7 @@
     paintCalc();
   });
   [outEl, cAskEl, hAskEl, bxAskEl, wbAskEl, wbNetEl].forEach(function (el) { el.addEventListener("input", paintCalc); });
+  outEl.addEventListener("input", function () { rapiraUserEdited = true; });
   cfExitEl.addEventListener("change", paintCalc);
   if (cfDepEl) cfDepEl.addEventListener("change", paintCalc);
   if (cfTradeEl) cfTradeEl.addEventListener("change", paintCalc);
@@ -1357,7 +1395,7 @@
   paintCalc();
   if (rapiraRefreshBtn) rapiraRefreshBtn.addEventListener("click", loadRapiraRate);
   loadRapiraRate();
-  /* каждые 30с: live (гонка прокси) → иначе зеркало; жёлтый статус если зеркало старше 10 мин */
+  /* каждые 30с: прямой API и прокси параллельно, иначе зеркало не старше 20 минут */
   setInterval(function () { loadRapiraRate(); }, 30000);
   btn.addEventListener("click", function () {
     var light = root.getAttribute("data-theme") === "light";
