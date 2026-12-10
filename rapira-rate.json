@@ -1,8 +1,8 @@
 {
   "symbol": "USDT/RUB",
-  "bid": 86.98,
-  "ask": 86.99,
-  "close": 86.98,
-  "updatedAt": "2026-12-09T19:40:03Z",
+  "bid": 86.95,
+  "ask": 86.96,
+  "close": 86.94,
+  "updatedAt": "2026-12-10T05:35:09Z",
   "source": "https://api.rapira.net/open/market/rates"
 }
